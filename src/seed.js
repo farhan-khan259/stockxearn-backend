@@ -47,7 +47,7 @@ try {
     );
   } else console.log("Administrator already exists; password unchanged.");
   console.log(
-    "10 plans and 10 ranks initialized. No demo users or transactions.",
+    "11 plans and 10 ranks initialized. No demo users or transactions.",
   );
 } finally {
   await mongoose.disconnect();

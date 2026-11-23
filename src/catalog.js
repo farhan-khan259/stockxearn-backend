@@ -1,4 +1,4 @@
-export const PLAN_DATA = [
+const EXISTING_PLAN_DATA = [
   ["Market Starter", 3, "market-starter", false],
   ["Stock Explorer", 5, "stock-explorer", false],
   ["Equity Builder", 10, "equity-builder", false],
@@ -27,6 +27,23 @@ export const PLAN_DATA = [
     "60 scheduled daily payouts. Your initial investment is recovered through the first 10 scheduled payouts.",
   };
 });
+export const PLAN_DATA = [
+  {
+    code: "market-entry",
+    name: "Market Entry",
+    currency: "USD",
+    price: 100,
+    daily: 10,
+    total: 600,
+    duration: 60,
+    locked: false,
+    catalogVersion: 3,
+    image: "/images/market-entry.webp",
+    description:
+      "60 scheduled daily payouts of $0.10, totaling $6.00 over 60 days. The first payout is due 24 hours after purchase. Payouts are scheduled, not guaranteed.",
+  },
+  ...EXISTING_PLAN_DATA,
+];
 export const LEGACY_RANK_DATA = [
   ["Market Starter", 1000, 10000, 500, "Sprout"],
   ["Equity Associate", 2500, 25000, 800, "BriefcaseBusiness"],

@@ -42,6 +42,7 @@ export const Plan = model(
     {
       code: { type: String, unique: true, required: true },
       name: { type: String, required: true },
+      currency: { type: String, enum: ["USD"], default: "USD" },
       image: String,
       description: String,
       price: money,

@@ -90,16 +90,23 @@ after(async () => {
   if (db) await db.stop();
   if (dbPath) await rm(dbPath, { recursive: true, force: true });
 });
-test("10 exact USD plans, 60 payout totals and initial locks; initialization preserves admin edits", async () => {
-  assert.equal(await Plan.countDocuments(), 10);
+test("11 exact USD plans, 60 payout totals and initial locks; initialization preserves admin edits", async () => {
+  assert.equal(await Plan.countDocuments(), 11);
   assert.equal(await Rank.countDocuments(), 10);
   assert.deepEqual(
-    PLAN_DATA.map((p) => p.price),
+    PLAN_DATA.slice(1).map((p) => p.price),
     [3, 5, 10, 20, 30, 50, 80, 100, 200, 500].map(
       (n) => n * 100,
     ),
   );
-  for (const [index, p] of PLAN_DATA.entries()) {
+  const entry = PLAN_DATA[0];
+  assert.deepEqual(
+    [entry.code, entry.name, entry.currency, entry.price, entry.daily, entry.total],
+    ["market-entry", "Market Entry", "USD", 100, 10, 600],
+  );
+  assert.equal(entry.duration, 60);
+  assert.equal(entry.locked, false);
+  for (const [index, p] of PLAN_DATA.slice(1).entries()) {
     assert.equal(p.duration, 60);
     assert.equal(p.daily, p.price / 10);
     assert.equal(p.total, p.daily * p.duration);
@@ -120,6 +127,185 @@ test("10 exact USD plans, 60 payout totals and initial locks; initialization pre
   await S.initialize();
   assert.equal((await Plan.findById(p._id)).name, "Edited name");
   await Plan.updateOne({ _id: p._id }, { $set: { name: "Market Starter" } });
+  await S.initialize();
+  assert.equal(await Plan.countDocuments(), 11);
+});
+test("Market Entry listing, purchase, payouts, expiry and admin edits use existing flows", async () => {
+  const referrer = await member(),
+    user = await member(referrer._id),
+    token = await login(user),
+    plan = await Plan.findOne({ code: "market-entry" });
+  assert.equal(plan.price, 100);
+  assert.equal(plan.daily, 10);
+  assert.equal(plan.total, 600);
+  assert.equal(plan.duration, 60);
+  assert.equal(plan.enabled, true);
+  assert.equal(plan.locked, false);
+  assert.equal(plan.currency, "USD");
+
+  const plans = await request(app)
+    .get("/api/plans")
+    .auth(token, { type: "bearer" });
+  assert.equal(plans.status, 200, plans.text);
+  assert.equal(plans.body[0].code, "market-entry");
+  assert.equal(plans.body[1].name, "Market Starter");
+
+  const detail = await request(app)
+    .get(`/api/plans/${plan._id}`)
+    .auth(token, { type: "bearer" });
+  assert.equal(detail.status, 200, detail.text);
+  assert.match(detail.body.description, /not guaranteed/i);
+
+  await User.updateOne({ _id: user._id }, { $set: { depositBalance: 99 } });
+  const requestKey = key();
+  const insufficient = await request(app)
+    .post("/api/purchases")
+    .auth(token, { type: "bearer" })
+    .set("Idempotency-Key", requestKey)
+    .send({ planId: plan._id });
+  assert.equal(insufficient.status, 400);
+  assert.equal((await User.findById(user._id)).depositBalance, 99);
+
+  await User.updateOne({ _id: user._id }, { $set: { depositBalance: 250 } });
+  const purchaseKey = key();
+  const purchaseResponses = await Promise.all(
+    Array.from({ length: 3 }, () =>
+      request(app)
+        .post("/api/purchases")
+        .auth(token, { type: "bearer" })
+        .set("Idempotency-Key", purchaseKey)
+        .send({ planId: plan._id }),
+    ),
+  );
+  assert.ok(
+    purchaseResponses.every((response) => response.status === 201),
+    purchaseResponses.map((response) => response.text).join("\n"),
+  );
+  const purchase = purchaseResponses[0].body;
+  const purchaseRecord = await Purchase.findById(purchase._id);
+  assert.ok(purchaseResponses.every((response) => response.body._id === purchase._id));
+  assert.equal((await User.findById(user._id)).depositBalance, 150);
+  assert.equal(await Purchase.countDocuments({ user: user._id }), 1);
+  assert.equal(
+    await Transaction.countDocuments({ user: user._id, kind: "purchase" }),
+    1,
+  );
+
+  const portfolio = await request(app)
+    .get("/api/purchases")
+    .auth(token, { type: "bearer" });
+  assert.equal(portfolio.body[0].name, "Market Entry");
+  const overview = await request(app)
+    .get("/api/overview")
+    .auth(token, { type: "bearer" });
+  assert.equal(overview.body.activePlans, 1);
+  assert.equal(overview.body.invested, 100);
+  assert.equal((await S.rankProgress(referrer._id)).team, 100);
+  assert.equal(
+    await Transaction.countDocuments({
+      user: referrer._id,
+      kind: "commission",
+    }),
+    0,
+  );
+  const history = await request(app)
+    .get("/api/transactions?kind=purchase")
+    .auth(token, { type: "bearer" });
+  assert.equal(history.status, 200, history.text);
+  assert.equal(history.body.items[0].amount, 100);
+
+  await User.updateOne(
+    { _id: user._id },
+    { $set: { withdrawableBalance: 100 } },
+  );
+  await S.requestWithdrawal(
+    user._id,
+    {
+      amount: 100,
+      institution: "easypaisa",
+      customInstitution: "",
+      accountName: "Test",
+      accountNumber: user.phone,
+    },
+    key(),
+  );
+
+  await S.runEarnings(new Date(+new Date(purchase.nextCreditAt) - 1));
+  assert.equal(await Earning.countDocuments({ purchase: purchase._id }), 0);
+  await Promise.all([
+    S.runEarnings(new Date(purchaseRecord.nextCreditAt)),
+    S.runEarnings(new Date(purchaseRecord.nextCreditAt)),
+  ]);
+  assert.equal((await Purchase.findById(purchase._id)).paid, 10);
+  await S.runEarnings(new Date(purchaseRecord.endsAt));
+  const completed = await Purchase.findById(purchase._id);
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.creditedDays, 60);
+  assert.equal(completed.paid, 600);
+  assert.equal((await User.findById(user._id)).withdrawableBalance, 600);
+  assert.equal(await Earning.countDocuments({ purchase: purchase._id }), 60);
+  assert.equal(
+    await Earning.aggregate([
+      { $match: { purchase: new mongoose.Types.ObjectId(purchase._id) } },
+      { $group: { _id: null, total: { $sum: "$amount" } } },
+    ]).then(([row]) => row.total),
+    600,
+  );
+  await S.runEarnings(new Date(+purchaseRecord.endsAt + DAY));
+  assert.equal(await Earning.countDocuments({ purchase: purchase._id }), 60);
+  await assert.rejects(
+    () =>
+      S.requestWithdrawal(
+        user._id,
+        {
+          amount: 100,
+          institution: "easypaisa",
+          customInstitution: "",
+          accountName: "Test",
+          accountNumber: user.phone,
+        },
+        key(),
+      ),
+    /active plan/,
+  );
+
+  const adminPlans = await adminReq("get", "/api/admin/plans");
+  assert.equal(adminPlans.status, 200, adminPlans.text);
+  assert.equal(adminPlans.body[0].code, "market-entry");
+  const edited = await adminReq(
+    "patch",
+    `/api/admin/plans/${plan._id}`,
+  ).send({
+    name: "Market Entry",
+    description: "Admin-edited terms",
+    image: "/images/market-entry.webp",
+    price: 1.01,
+    daily: 0.11,
+    duration: 60,
+    enabled: true,
+    locked: false,
+  });
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal(edited.body.total, 660);
+  await S.initialize();
+  assert.equal((await Plan.findById(plan._id)).price, 101);
+  assert.equal((await Purchase.findById(purchase._id)).price, 100);
+
+  const restored = await adminReq(
+    "patch",
+    `/api/admin/plans/${plan._id}`,
+  ).send({
+    name: "Market Entry",
+    description: PLAN_DATA[0].description,
+    image: "/images/market-entry.webp",
+    price: 1,
+    daily: 0.1,
+    duration: 60,
+    enabled: true,
+    locked: false,
+  });
+  assert.equal(restored.status, 200, restored.text);
+  assert.equal(restored.body.total, 600);
 });
 test("initialization updates old default brand copy without replacing custom content", async () => {
   await Content.updateOne(
