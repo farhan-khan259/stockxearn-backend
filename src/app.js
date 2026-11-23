@@ -660,7 +660,7 @@ app.post(
       .object({
         amount: z.coerce
           .number()
-          .pipe(cash.refine((n) => n >= 300, "Minimum deposit is $3")),
+          .pipe(cash.refine((n) => n >= 100, "Minimum deposit is $1")),
         method: z.enum(["easypaisa", "jazzcash"]),
         tid: z
           .string()

@@ -638,8 +638,8 @@ test("payment APIs enforce minimums and image signatures", async () => {
         filename: "proof.png",
         contentType: "image/png",
       });
-  assert.equal((await deposit(2.99)).status, 400);
-  const ok = await deposit(3);
+  assert.equal((await deposit(0.99)).status, 400);
+  const ok = await deposit(1);
   assert.equal(ok.status, 201, ok.text);
   assert.equal((await deposit(3, Buffer.from("not an image"))).status, 400);
   assert.equal(
